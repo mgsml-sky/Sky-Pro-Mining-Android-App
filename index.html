@@ -25,12 +25,6 @@
         const db = firebase.firestore();
         const auth = firebase.auth();
         db.enablePersistence().catch((err) => console.log("Persistence note:", err.code));
-
-        // AdMob Rewarded Ad Configuration (Live Rewarded Ad Unit ID configured)
-        const ADMOB_CONFIG = {
-            rewardedAdUnitId: "ca-app-pub-7041514954925143/3684532392",
-            requireBridgeForReward: true
-        };
     </script>
 
     <style>
@@ -369,9 +363,6 @@
         let transferFeatureEnabled = false; 
         let adminSecretPin = "1234"; 
         let registeredUserEmail = "user@gmail.com";
-        let isMiningAdInProgress = false;
-        let adAuthorizedClaim = false;
-        let pendingRewardAfterClose = false;
         const MINING_COOLDOWN = 3 * 60 * 60 * 1000; 
 
         const canvas = document.getElementById('refinery-canvas');
@@ -629,7 +620,7 @@
                     registeredUserEmail = userData.email ?? "user@gmail.com";
                     document.getElementById('header-sky-bal').innerText = skyBalance;
                 } else {
-                    skyBalance = parseInt(localStorage.getItem('sky_bal')) || 0;
+                    skyBalance = parseFloat(localStorage.getItem('sky_bal')) || 0;
                     document.getElementById('header-sky-bal').innerText = skyBalance;
                 }
             });
@@ -694,11 +685,6 @@
                 return;
             }
 
-            if (isMiningAdInProgress) {
-                alert('Ad is already loading/playing. Please wait...');
-                return;
-            }
-
             const lastMining = localStorage.getItem('last_mining_time_sky_' + activeUserId);
             const now = new Date().getTime();
 
@@ -707,95 +693,44 @@
                 return;
             }
 
-            adAuthorizedClaim = false;
-            pendingRewardAfterClose = false;
-
-            if (window.AndroidBridge && typeof window.AndroidBridge.showMiningAd === 'function') {
-                isMiningAdInProgress = true;
-                document.getElementById('factory-status-msg').innerHTML = "Cloud Status: <span>Watching Rewarded Ad...</span>";
-                try {
-                    if (window.AndroidBridge.showMiningAd.length >= 1) {
-                        window.AndroidBridge.showMiningAd(ADMOB_CONFIG.rewardedAdUnitId);
-                    } else {
-                        window.AndroidBridge.showMiningAd();
-                    }
-                } catch (err) {
-                    isMiningAdInProgress = false;
-                    adAuthorizedClaim = false;
-                    pendingRewardAfterClose = false;
-                    document.getElementById('factory-status-msg').innerHTML = "Cloud Status: <span>Ad Bridge Error - Try Again</span>";
-                    alert('Ad Bridge Error: ' + err.message);
-                }
-            } else if (!ADMOB_CONFIG.requireBridgeForReward) {
-                adAuthorizedClaim = true;
-                executeMiningClaim();
-            } else {
-                document.getElementById('factory-status-msg').innerHTML = "Cloud Status: <span>Android AdMob Bridge Not Found</span>";
-                alert('Rewarded Ad bridge not found. Open inside your Android app with AdMob bridge configured.');
-            }
-        }
-
-        // Called when full ad is watched; waits until user taps close (X) to credit & start cloud cycle
-        function onMiningAdRewardEarned() {
-            pendingRewardAfterClose = true;
-            document.getElementById('factory-status-msg').innerHTML = "Cloud Status: <span>Ad Completed - Tap Close (X) to Start Cycle</span>";
-        }
-
-        // Called when user closes (X) or dismisses the ad
-        function onMiningAdClosedOrFailed(reasonText) {
-            isMiningAdInProgress = false;
-
-            if (pendingRewardAfterClose) {
-                pendingRewardAfterClose = false;
-                adAuthorizedClaim = true;
-                executeMiningClaim();
-                return;
-            }
-
-            adAuthorizedClaim = false;
-            document.getElementById('factory-status-msg').innerHTML = "Cloud Status: <span>Ad closed early - Reward & Cycle not started</span>";
-            alert(reasonText || 'Please watch the full ad and close it to claim SKY cloud points and start 3H cycle.');
+            executeMiningClaim();
         }
 
         async function executeMiningClaim() {
-            if (ADMOB_CONFIG.requireBridgeForReward && !adAuthorizedClaim) {
-                isMiningAdInProgress = false;
-                pendingRewardAfterClose = false;
-                document.getElementById('factory-status-msg').innerHTML = "Cloud Status: <span>Reward blocked - Complete full ad first</span>";
-                return;
-            }
-
-            isMiningAdInProgress = false;
-            adAuthorizedClaim = false;
-            pendingRewardAfterClose = false;
             if (globalTotalSupply <= 0) return;
 
-            skyBalance += miningRewardQty;
-            globalTotalSupply = Math.max(0, globalTotalSupply - miningRewardQty);
-            globalPureMigrated += miningRewardQty;
-            subMigrationPool += miningRewardQty * 2;
+            const rewardToAdd = Math.min(miningRewardQty, globalTotalSupply);
+            skyBalance = Number((skyBalance + rewardToAdd).toFixed(4));
+            globalTotalSupply = Math.max(0, Number((globalTotalSupply - rewardToAdd).toFixed(4)));
+            globalPureMigrated = Number((globalPureMigrated + rewardToAdd).toFixed(4));
+            subMigrationPool = Number((subMigrationPool + rewardToAdd * 2).toFixed(4));
             
             const now = new Date().getTime();
 
             localStorage.setItem('sky_bal', skyBalance);
             localStorage.setItem('last_mining_time_sky_' + activeUserId, now);
+            document.getElementById('header-sky-bal').innerText = skyBalance;
+            updateSupplyDisplay();
 
             try {
-                await db.collection("users").doc(activeUserId).set({ skyBalance: skyBalance }, { merge: true });
+                await db.collection("users").doc(activeUserId).set({
+                    skyBalance: skyBalance,
+                    lastMiningTimeSky: now,
+                    updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+                }, { merge: true });
+
                 await db.collection("system").doc("sky_tokenomics").set({ 
                     totalSupply: globalTotalSupply,
                     pureMigrated: globalPureMigrated,
-                    subMigrationPool: subMigrationPool
+                    subMigrationPool: subMigrationPool,
+                    updatedAt: firebase.firestore.FieldValue.serverTimestamp()
                 }, { merge: true });
             } catch (e) {
                 console.log("Firestore sync note:", e);
             }
 
-            document.getElementById('header-sky-bal').innerText = skyBalance;
-            updateSupplyDisplay();
-
             document.getElementById('factory-status-msg').innerHTML = "Cloud Status: <span>Reward Credited & 3H Cycle Started!</span>";
-            alert(`Ad Completed! +${miningRewardQty} SKY added to wallet and 3-Hour Cloud Cycle started.`);
+            alert(`+${rewardToAdd} SKY added to wallet and 3-Hour Cloud Cycle started.`);
             startCountdownTimer(MINING_COOLDOWN);
         }
 
@@ -883,7 +818,7 @@
                 return;
             }
 
-            skyBalance -= amt;
+            skyBalance = Number((skyBalance - amt).toFixed(4));
             document.getElementById('header-sky-bal').innerText = skyBalance;
             document.getElementById('transfer-wallet-addr').value = '';
             document.getElementById('transfer-amount').value = '';
@@ -891,7 +826,10 @@
             document.getElementById('transfer-mpin').value = '';
 
             try {
-                await db.collection("users").doc(activeUserId).set({ skyBalance: skyBalance }, { merge: true });
+                await db.collection("users").doc(activeUserId).set({
+                    skyBalance: skyBalance,
+                    updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+                }, { merge: true });
                 alert(`✔ Success! Verification link sent to ${inputEmail}. Please check your Gmail to confirm transfer of ${amt} SKY to Mini Exchange.`);
             } catch (e) {
                 alert(`✔ Transfer Request Saved Successfully for ${amt} SKY!`);
