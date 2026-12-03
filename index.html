@@ -223,7 +223,7 @@
         <div class="wallet-pill">
             <span>🆔 <span id="header-uid">MGSML2000</span></span>
             <span>|</span>
-            <span>☁️ <span id="header-sky-bal">0</span> SKY</span>
+            <span>☁️ <span data-wallet-balance="sky" id="header-sky-bal">0</span> SKY</span>
         </div>
     </header>
 
@@ -322,7 +322,9 @@
 
         <div class="transfer-section" id="transfer-section-box">
             <div class="section-title" style="font-size:12px; font-weight:900; color:#38bdf8; text-transform:uppercase; margin-bottom:8px;">🔄 Mini Exchange Wallet Transfer</div>
-            <p style="font-size: 10.5px; color: #bae6fd; margin-bottom: 10px;">Transfer cloud points SKY to Mini Exchange with mPIN & Gmail Verification.</p>
+            <p style="font-size: 10.5px; color: #bae6fd; margin-bottom: 10px;">
+                Available Wallet Balance: <strong style="color:#facc15;"><span data-wallet-balance="sky">0</span> SKY</strong> — Transfer cloud points SKY to Mini Exchange with mPIN & Gmail Verification.
+            </p>
             
             <div class="form-group">
                 <label class="form-label">Mini Exchange Wallet Address:</label>
@@ -363,6 +365,8 @@
         let transferFeatureEnabled = false; 
         let adminSecretPin = "1234"; 
         let registeredUserEmail = "user@gmail.com";
+        let isAdInProgress = false;
+        let activeCountdownInterval = null;
         const MINING_COOLDOWN = 3 * 60 * 60 * 1000; 
 
         const canvas = document.getElementById('refinery-canvas');
@@ -372,6 +376,16 @@
         let fireBlinkCounter = 0;
         let vortexAngle = 0;
         let counterTick = 0;
+
+        // ওয়ালেট/ব্যালেন্স যেখানে যেখানে দেখানো হবে, সেখানে একসাথে সিঙ্ক করার ফাংশন
+        function syncAllWalletDisplays(newBal) {
+            const formatted = Number(newBal || 0);
+            document.querySelectorAll('[data-wallet-balance="sky"]').forEach((el) => {
+                el.innerText = formatted;
+            });
+            document.getElementById('header-sky-bal').innerText = formatted;
+            window.dispatchEvent(new CustomEvent("skyWalletUpdated", { detail: { balance: formatted } }));
+        }
 
         function drawAdvancedPipeline() {
             ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -618,10 +632,10 @@
                     userData = doc.data();
                     skyBalance = Number(userData.skyBalance ?? 0);
                     registeredUserEmail = userData.email ?? "user@gmail.com";
-                    document.getElementById('header-sky-bal').innerText = skyBalance;
+                    syncAllWalletDisplays(skyBalance);
                 } else {
                     skyBalance = parseFloat(localStorage.getItem('sky_bal')) || 0;
-                    document.getElementById('header-sky-bal').innerText = skyBalance;
+                    syncAllWalletDisplays(skyBalance);
                 }
             });
         }
@@ -679,7 +693,10 @@
             }
         }
 
+        // বাটনে ক্লিক করলে প্রথমে Sketchware Pro-র AdMob কল হবে
         function handleMiningButtonClick() {
+            if (isAdInProgress) return;
+
             if (globalTotalSupply <= 0) {
                 alert('Total Cloud Pool (10,000,000 SKY) Fully Synced.');
                 return;
@@ -693,8 +710,32 @@
                 return;
             }
 
-            executeMiningClaim();
+            isAdInProgress = true;
+            document.getElementById('mining-action-btn').innerText = "Loading Ad...";
+            document.getElementById('factory-status-msg').innerHTML = "Cloud Status: <span>Opening Ad... Please Wait</span>";
+
+            // Sketchware Pro JavaScriptBridge কল
+            if (window.AndroidBridge && typeof window.AndroidBridge.showRewardedAd === "function") {
+                window.AndroidBridge.showRewardedAd("SKY");
+            } else {
+                // ব্রাউজার/ডেস্কটপ প্রিভিউতে টেস্ট করার জন্য ফলব্যাক
+                console.log("AndroidBridge not found; running browser preview fallback.");
+                onAdRewardCompleted("SKY");
+            }
         }
+
+        // অ্যাড কেটে দিলে বা শেষ হলে Sketchware Pro এই ফাংশনটি কল করবে
+        window.onAdRewardCompleted = function(tokenType = "SKY") {
+            isAdInProgress = false;
+            executeMiningClaim();
+        };
+
+        // অ্যাড লোড না হলে বা ব্যর্থ হলে বাটন রিসেট করার হুক
+        window.onAdFailedOrCancelled = function(reason = "") {
+            isAdInProgress = false;
+            document.getElementById('mining-action-btn').innerText = "Start 3H Cloud Rewards";
+            document.getElementById('factory-status-msg').innerHTML = "Cloud Status: <span>Ad Closed / Not Completed — Tap Again</span>";
+        };
 
         async function executeMiningClaim() {
             if (globalTotalSupply <= 0) return;
@@ -709,7 +750,7 @@
 
             localStorage.setItem('sky_bal', skyBalance);
             localStorage.setItem('last_mining_time_sky_' + activeUserId, now);
-            document.getElementById('header-sky-bal').innerText = skyBalance;
+            syncAllWalletDisplays(skyBalance);
             updateSupplyDisplay();
 
             try {
@@ -730,7 +771,6 @@
             }
 
             document.getElementById('factory-status-msg').innerHTML = "Cloud Status: <span>Reward Credited & 3H Cycle Started!</span>";
-            alert(`+${rewardToAdd} SKY added to wallet and 3-Hour Cloud Cycle started.`);
             startCountdownTimer(MINING_COOLDOWN);
         }
 
@@ -752,6 +792,10 @@
         }
 
         function startCountdownTimer(duration) {
+            if (activeCountdownInterval) {
+                clearInterval(activeCountdownInterval);
+            }
+
             const btn = document.getElementById('mining-action-btn');
             const timerDisplay = document.getElementById('staking-timer');
             const progressBar = document.getElementById('mining-progress-bar');
@@ -763,9 +807,9 @@
             let totalDuration = MINING_COOLDOWN;
             let timeLeft = duration;
 
-            const interval = setInterval(() => {
+            activeCountdownInterval = setInterval(() => {
                 if (globalTotalSupply <= 0) {
-                    clearInterval(interval);
+                    clearInterval(activeCountdownInterval);
                     setLogoVibration(false);
                     return;
                 }
@@ -784,7 +828,7 @@
                 timeLeft -= 1000;
 
                 if (timeLeft < 0) {
-                    clearInterval(interval);
+                    clearInterval(activeCountdownInterval);
                     setLogoVibration(false);
                     timerDisplay.innerText = "Ready to Sync & Earn Points";
                     btn.innerText = "Start 3H Cloud Rewards";
@@ -819,7 +863,7 @@
             }
 
             skyBalance = Number((skyBalance - amt).toFixed(4));
-            document.getElementById('header-sky-bal').innerText = skyBalance;
+            syncAllWalletDisplays(skyBalance);
             document.getElementById('transfer-wallet-addr').value = '';
             document.getElementById('transfer-amount').value = '';
             document.getElementById('transfer-gmail').value = '';
